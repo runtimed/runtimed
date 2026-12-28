@@ -29,13 +29,11 @@ use tokio::net::TcpListener;
 #[cfg(feature = "async-dispatcher-runtime")]
 use smol::net::TcpListener;
 
-use zeromq::Socket as _;
-
-use zeromq::SocketRecv as _;
-use zeromq::SocketSend as _;
-
-pub use zeromq::util::PeerIdentity;
-
+use crate::socket::{
+    DealerRecvHalf, DealerSendHalf, DealerSocket, PeerIdentity, PingSocket, PubSocket, RepSocket,
+    RouterRecvHalf, RouterSendHalf, RouterSocket, Socket, SocketRecv, SocketSend, SubSocket,
+    XPubSocket,
+};
 use crate::{Result, RuntimeError};
 
 /// Find a set of open ports and return both the port numbers and the
@@ -95,36 +93,36 @@ pub struct Connection<S> {
     pub session_id: String,
 }
 
-pub type KernelIoPubConnection = Connection<zeromq::PubSocket>;
+pub type KernelIoPubConnection = Connection<PubSocket>;
 /// Kernel IOPub connection using XPUB socket (JEP 65).
 ///
 /// XPUB enables detection of client subscriptions, allowing the kernel
 /// to send `iopub_welcome` messages when clients connect. Unlike the
-/// standard PubSocket, the XPUB socket receives subscription notifications
+/// standard [`PubSocket`], the XPUB socket receives subscription notifications
 /// which can be read using [`Connection::recv_subscription`].
-pub type KernelIoPubXPubConnection = Connection<zeromq::XPubSocket>;
-pub type KernelShellConnection = Connection<zeromq::RouterSocket>;
-pub type KernelControlConnection = Connection<zeromq::RouterSocket>;
-pub type KernelStdinConnection = Connection<zeromq::RouterSocket>;
+pub type KernelIoPubXPubConnection = Connection<XPubSocket>;
+pub type KernelShellConnection = Connection<RouterSocket>;
+pub type KernelControlConnection = Connection<RouterSocket>;
+pub type KernelStdinConnection = Connection<RouterSocket>;
 pub struct KernelHeartbeatConnection {
-    pub socket: zeromq::RepSocket,
+    pub socket: RepSocket,
 }
 
-pub type ClientIoPubConnection = Connection<zeromq::SubSocket>;
-pub type ClientShellConnection = Connection<zeromq::DealerSocket>;
-pub type ClientControlConnection = Connection<zeromq::DealerSocket>;
-pub type ClientStdinConnection = Connection<zeromq::DealerSocket>;
+pub type ClientIoPubConnection = Connection<SubSocket>;
+pub type ClientShellConnection = Connection<DealerSocket>;
+pub type ClientControlConnection = Connection<DealerSocket>;
+pub type ClientStdinConnection = Connection<DealerSocket>;
 pub struct ClientHeartbeatConnection {
-    pub socket: zeromq::ReqSocket,
+    socket: PingSocket,
 }
 
 // Split half type aliases for DealerSocket connections
-pub type DealerSendConnection = Connection<zeromq::DealerSendHalf>;
-pub type DealerRecvConnection = Connection<zeromq::DealerRecvHalf>;
+pub type DealerSendConnection = Connection<DealerSendHalf>;
+pub type DealerRecvConnection = Connection<DealerRecvHalf>;
 
 // Split half type aliases for RouterSocket connections
-pub type RouterSendConnection = Connection<zeromq::RouterSendHalf>;
-pub type RouterRecvConnection = Connection<zeromq::RouterRecvHalf>;
+pub type RouterSendConnection = Connection<RouterSendHalf>;
+pub type RouterRecvConnection = Connection<RouterRecvHalf>;
 
 /// Represents a subscription event from an XPUB socket.
 ///
@@ -145,18 +143,9 @@ pub enum SubscriptionEvent {
 /// where the first byte is 1 (subscribe) or 0 (unsubscribe), followed by the topic bytes.
 ///
 /// Returns `None` if the message format is invalid.
-pub fn parse_subscription_message(msg: &zeromq::ZmqMessage) -> Option<SubscriptionEvent> {
-    let parts: Vec<_> = msg.iter().collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let first_part = &parts[0];
-    if first_part.is_empty() {
-        return None;
-    }
-
-    let event_type = first_part[0];
-    let topic = String::from_utf8_lossy(&first_part[1..]).to_string();
+pub fn parse_subscription_message(frames: &[Bytes]) -> Option<SubscriptionEvent> {
+    let (event_type, topic) = frames.first()?.split_first()?;
+    let topic = String::from_utf8_lossy(topic).to_string();
 
     match event_type {
         1 => Some(SubscriptionEvent::Subscribe(topic)),
@@ -165,17 +154,12 @@ pub fn parse_subscription_message(msg: &zeromq::ZmqMessage) -> Option<Subscripti
     }
 }
 
-impl Connection<zeromq::DealerSocket> {
+impl Connection<DealerSocket> {
     /// Splits the connection into independent send and receive halves,
     /// allowing concurrent sending and receiving from separate async tasks.
     ///
     /// The underlying socket stays alive until both halves are dropped.
-    pub fn split(
-        self,
-    ) -> (
-        Connection<zeromq::DealerSendHalf>,
-        Connection<zeromq::DealerRecvHalf>,
-    ) {
+    pub fn split(self) -> (Connection<DealerSendHalf>, Connection<DealerRecvHalf>) {
         let (send_half, recv_half) = self.socket.split();
         (
             Connection {
@@ -192,17 +176,12 @@ impl Connection<zeromq::DealerSocket> {
     }
 }
 
-impl Connection<zeromq::RouterSocket> {
+impl Connection<RouterSocket> {
     /// Splits the connection into independent send and receive halves,
     /// allowing concurrent sending and receiving from separate async tasks.
     ///
     /// The underlying socket stays alive until both halves are dropped.
-    pub fn split(
-        self,
-    ) -> (
-        Connection<zeromq::RouterSendHalf>,
-        Connection<zeromq::RouterRecvHalf>,
-    ) {
+    pub fn split(self) -> (Connection<RouterSendHalf>, Connection<RouterRecvHalf>) {
         let (send_half, recv_half) = self.socket.split();
         (
             Connection {
@@ -219,7 +198,7 @@ impl Connection<zeromq::RouterSocket> {
     }
 }
 
-impl<S: zeromq::Socket> Connection<S> {
+impl<S: Socket> Connection<S> {
     pub fn new(socket: S, key: &str, session_id: &str) -> Self {
         let mac = if key.is_empty() {
             None
@@ -233,20 +212,27 @@ impl<S: zeromq::Socket> Connection<S> {
             session_id: session_id.to_string(),
         }
     }
-}
 
-impl<S: zeromq::SocketSend> Connection<S> {
-    pub async fn send(&mut self, message: JupyterMessage) -> Result<()> {
-        let message = message.with_session(&self.session_id);
-        let raw_message: RawMessage = RawMessage::from_jupyter_message(message)?;
-        let zmq_message = raw_message.into_zmq_message(&self.mac)?;
-
-        self.socket.send(zmq_message).await?;
-        Ok(())
+    /// Closes the connection, after sending what is queued for up to a second.
+    ///
+    /// Dropping the connection sends the queue too, but in the background. A
+    /// kernel should therefore close the connection on which it sent the
+    /// `shutdown_reply` before it exits. This also closes the other half of a
+    /// split connection.
+    pub async fn close(self) -> Result<()> {
+        self.socket.close().await
     }
 }
 
-impl<S: zeromq::SocketRecv> Connection<S> {
+impl<S: SocketSend> Connection<S> {
+    pub async fn send(&mut self, message: JupyterMessage) -> Result<()> {
+        let message = message.with_session(&self.session_id);
+        let raw_message: RawMessage = RawMessage::from_jupyter_message(message)?;
+        self.socket.send(raw_message.into_frames(&self.mac)).await
+    }
+}
+
+impl<S: SocketRecv> Connection<S> {
     pub async fn read(&mut self) -> Result<JupyterMessage> {
         let raw_message = RawMessage::from_multipart(self.socket.recv().await?, &self.mac)?;
         let message = raw_message.into_jupyter_message()?;
@@ -254,7 +240,7 @@ impl<S: zeromq::SocketRecv> Connection<S> {
     }
 }
 
-impl Connection<zeromq::XPubSocket> {
+impl Connection<XPubSocket> {
     /// Receive a subscription event from the XPUB socket.
     ///
     /// This is used by kernels to detect when clients subscribe,
@@ -282,20 +268,19 @@ impl Connection<zeromq::XPubSocket> {
 impl KernelHeartbeatConnection {
     pub async fn single_heartbeat(&mut self) -> Result<()> {
         let _msg = self.socket.recv().await?;
-        self.socket
-            .send(zeromq::ZmqMessage::from(b"pong".to_vec()))
-            .await?;
-        Ok(())
+        self.socket.send(vec![Bytes::from_static(b"pong")]).await
     }
 }
 
 impl ClientHeartbeatConnection {
+    /// Sends a ping and waits for the kernel to answer it.
+    ///
+    /// Fails if the kernel is gone, or goes away meanwhile. Put a timeout around
+    /// it to detect a kernel that hangs. It can be called again after a failure
+    /// or a timeout, and succeeds once the kernel, or a new one at the same
+    /// address, answers.
     pub async fn single_heartbeat(&mut self) -> Result<()> {
-        self.socket
-            .send(zeromq::ZmqMessage::from(b"ping".to_vec()))
-            .await?;
-        let _msg = self.socket.recv().await?;
-        Ok(())
+        self.socket.ping().await
     }
 }
 
@@ -309,15 +294,11 @@ pub struct RawMessage {
 const DELIMITER: &[u8] = b"<IDS|MSG>";
 
 impl RawMessage {
-    pub fn from_multipart(
-        multipart: zeromq::ZmqMessage,
-        key: &Option<hmac::Key>,
-    ) -> Result<RawMessage> {
-        let delimiter_index = multipart
+    pub fn from_multipart(mut parts: Vec<Bytes>, key: &Option<hmac::Key>) -> Result<RawMessage> {
+        let delimiter_index = parts
             .iter()
             .position(|part| &part[..] == DELIMITER)
             .ok_or(RuntimeError::MissingDelimiter)?;
-        let mut parts = multipart.into_vec();
 
         if parts.len() == delimiter_index + 1 {
             return Err(RuntimeError::MissingHmac);
@@ -372,23 +353,14 @@ impl RawMessage {
         hmac_ctx
     }
 
-    fn into_zmq_message(self, key: &Option<hmac::Key>) -> Result<zeromq::ZmqMessage> {
+    fn into_frames(self, key: &Option<hmac::Key>) -> Vec<Bytes> {
         let hmac = self.hmac(key);
 
-        let mut parts: Vec<bytes::Bytes> = Vec::new();
-        for part in &self.zmq_identities {
-            parts.push(part.to_vec().into());
-        }
-        parts.push(DELIMITER.into());
-        parts.push(hmac.as_bytes().to_vec().into());
-        for part in &self.jparts {
-            parts.push(part.to_vec().into());
-        }
-        // ZmqMessage::try_from only fails if parts is empty, which it never
-        // will be here.
-        let message = zeromq::ZmqMessage::try_from(parts)
-            .map_err(|e| RuntimeError::ZmqMessageError(e.to_string()))?;
-        Ok(message)
+        let mut frames = self.zmq_identities;
+        frames.push(Bytes::from_static(DELIMITER));
+        frames.push(hmac.into());
+        frames.extend(self.jparts);
+        frames
     }
 
     fn from_jupyter_message(jupyter_message: JupyterMessage) -> Result<RawMessage> {
@@ -459,8 +431,7 @@ pub async fn create_kernel_iopub_connection(
 ) -> Result<KernelIoPubConnection> {
     let endpoint = connection_info.iopub_url();
 
-    let mut socket = zeromq::PubSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = PubSocket::bind(&endpoint).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -487,8 +458,7 @@ pub async fn create_kernel_iopub_xpub_connection(
 ) -> Result<KernelIoPubXPubConnection> {
     let endpoint = connection_info.iopub_url();
 
-    let mut socket = zeromq::XPubSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = XPubSocket::bind(&endpoint).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -498,8 +468,7 @@ pub async fn create_kernel_shell_connection(
 ) -> Result<KernelShellConnection> {
     let endpoint = connection_info.shell_url();
 
-    let mut socket = zeromq::RouterSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = RouterSocket::bind(&endpoint).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -509,8 +478,7 @@ pub async fn create_kernel_control_connection(
 ) -> Result<KernelControlConnection> {
     let endpoint = connection_info.control_url();
 
-    let mut socket = zeromq::RouterSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = RouterSocket::bind(&endpoint).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -520,8 +488,7 @@ pub async fn create_kernel_stdin_connection(
 ) -> Result<KernelStdinConnection> {
     let endpoint = connection_info.stdin_url();
 
-    let mut socket = zeromq::RouterSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = RouterSocket::bind(&endpoint).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -530,8 +497,7 @@ pub async fn create_kernel_heartbeat_connection(
 ) -> Result<KernelHeartbeatConnection> {
     let endpoint = connection_info.hb_url();
 
-    let mut socket = zeromq::RepSocket::new();
-    socket.bind(&endpoint).await?;
+    let socket = RepSocket::bind(&endpoint).await?;
     Ok(KernelHeartbeatConnection { socket })
 }
 
@@ -542,11 +508,7 @@ pub async fn create_client_iopub_connection(
 ) -> Result<ClientIoPubConnection> {
     let endpoint = connection_info.iopub_url();
 
-    let mut socket = zeromq::SubSocket::new();
-    socket.subscribe(topic).await?;
-
-    socket.connect(&endpoint).await?;
-
+    let socket = SubSocket::connect(&endpoint, topic).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -563,8 +525,7 @@ pub async fn create_client_shell_connection(
 ) -> Result<ClientShellConnection> {
     let endpoint = connection_info.shell_url();
 
-    let mut socket = zeromq::DealerSocket::new();
-    socket.connect(&endpoint).await?;
+    let socket = DealerSocket::connect(&endpoint, None).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -574,8 +535,7 @@ pub async fn create_client_control_connection(
 ) -> Result<ClientControlConnection> {
     let endpoint = connection_info.control_url();
 
-    let mut socket = zeromq::DealerSocket::new();
-    socket.connect(&endpoint).await?;
+    let socket = DealerSocket::connect(&endpoint, None).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -593,8 +553,7 @@ pub async fn create_client_stdin_connection(
 ) -> Result<ClientStdinConnection> {
     let endpoint = connection_info.stdin_url();
 
-    let mut socket = zeromq::DealerSocket::new();
-    socket.connect(&endpoint).await?;
+    let socket = DealerSocket::connect(&endpoint, None).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -612,9 +571,7 @@ pub async fn create_client_stdin_connection(
 /// let stdin = create_client_stdin_connection_with_identity(&info, &session_id, identity).await?;
 /// ```
 pub fn peer_identity_for_session(session_id: &str) -> Result<PeerIdentity> {
-    PeerIdentity::try_from(session_id.as_bytes()).map_err(|e| {
-        RuntimeError::ZmqMessageError(format!("failed to create peer identity: {}", e))
-    })
+    session_id.parse()
 }
 
 /// Create a client shell connection with a specific ZMQ peer identity.
@@ -628,10 +585,7 @@ pub async fn create_client_shell_connection_with_identity(
     peer_identity: PeerIdentity,
 ) -> Result<ClientShellConnection> {
     let endpoint = connection_info.shell_url();
-    let mut options = zeromq::SocketOptions::default();
-    options.peer_identity(peer_identity);
-    let mut socket = zeromq::DealerSocket::with_options(options);
-    socket.connect(&endpoint).await?;
+    let socket = DealerSocket::connect(&endpoint, Some(peer_identity)).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -646,10 +600,7 @@ pub async fn create_client_stdin_connection_with_identity(
     peer_identity: PeerIdentity,
 ) -> Result<ClientStdinConnection> {
     let endpoint = connection_info.stdin_url();
-    let mut options = zeromq::SocketOptions::default();
-    options.peer_identity(peer_identity);
-    let mut socket = zeromq::DealerSocket::with_options(options);
-    socket.connect(&endpoint).await?;
+    let socket = DealerSocket::connect(&endpoint, Some(peer_identity)).await?;
     Ok(Connection::new(socket, &connection_info.key, session_id))
 }
 
@@ -658,8 +609,7 @@ pub async fn create_client_heartbeat_connection(
 ) -> Result<ClientHeartbeatConnection> {
     let endpoint = connection_info.hb_url();
 
-    let mut socket = zeromq::ReqSocket::new();
-    socket.connect(&endpoint).await?;
+    let socket = PingSocket::connect(&endpoint).await?;
     Ok(ClientHeartbeatConnection { socket })
 }
 
@@ -726,9 +676,8 @@ mod tests {
             for identities in [vec![], vec![Bytes::from_static(b"routing-id")]] {
                 let mut parts = identities;
                 parts.push(Bytes::from_static(DELIMITER));
-                let multipart = zeromq::ZmqMessage::try_from(parts).unwrap();
                 assert!(matches!(
-                    RawMessage::from_multipart(multipart, &key),
+                    RawMessage::from_multipart(parts, &key),
                     Err(RuntimeError::MissingHmac)
                 ));
             }
@@ -745,9 +694,8 @@ mod tests {
                     // Empty signatures are valid framing, including on unsigned connections.
                     parts.push(Bytes::new());
                     parts.extend((0..count).map(|_| Bytes::from_static(b"{}")));
-                    let multipart = zeromq::ZmqMessage::try_from(parts).unwrap();
                     assert!(matches!(
-                        RawMessage::from_multipart(multipart, &key),
+                        RawMessage::from_multipart(parts, &key),
                         Err(RuntimeError::InsufficientMessageParts(actual)) if actual == count
                     ));
                 }
@@ -794,10 +742,10 @@ mod tests {
         message.buffers = vec![Bytes::from_static(b"binary buffer")];
         let raw = RawMessage::from_jupyter_message(message).unwrap();
         let expected_parts = raw.jparts.clone();
-        let multipart = raw.into_zmq_message(&key).unwrap();
-        let mut tampered_parts = multipart.clone().into_vec();
+        let parts = raw.into_frames(&key);
+        let mut tampered_parts = parts.clone();
 
-        let received = RawMessage::from_multipart(multipart, &key).unwrap();
+        let received = RawMessage::from_multipart(parts, &key).unwrap();
         assert_eq!(received.jparts, expected_parts);
 
         let delimiter = tampered_parts
@@ -806,9 +754,8 @@ mod tests {
             .unwrap();
         // After delimiter/signature, the fourth JSON frame is content.
         tampered_parts[delimiter + 5] = Bytes::from_static(br#"{"code":"modified"}"#);
-        let tampered = zeromq::ZmqMessage::try_from(tampered_parts).unwrap();
         assert!(matches!(
-            RawMessage::from_multipart(tampered, &key),
+            RawMessage::from_multipart(tampered_parts, &key),
             Err(RuntimeError::VerifyError(_))
         ));
     }

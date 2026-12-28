@@ -107,6 +107,7 @@ impl OllamaKernel {
                             }
                             .as_child_of(&message);
                             let _ = control_connection.send(reply).await;
+                            let _ = control_connection.close().await;
                             std::process::exit(0);
                         }
                         _ => {}

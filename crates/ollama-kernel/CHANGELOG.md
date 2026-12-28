@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use `omq-tokio` instead of `zeromq`, through `jupyter-zmq-client`.
+- Send the `shutdown_reply` before exiting.
 - Drop the unused direct `chrono` dependency. `chrono` still arrives through
   `jupyter-protocol`. (#339)
 

@@ -1,3 +1,26 @@
+# OMQ migration
+
+The next major release of `jupyter-zmq-client`, and of the deprecated
+`runtimelib` shim, uses `omq-tokio` instead of `zeromq`.
+
+Code that uses the `create_*_connection` functions, the connection type aliases,
+`split`, `send`, `read` and `single_heartbeat` needs no change. Otherwise:
+
+- Import `SocketSend`, `SocketRecv`, `PeerIdentity`, `ZmqError` and the socket
+  types from `jupyter_zmq_client`, and drop a direct `zeromq` dependency that
+  only served them. Messages are `Vec<Bytes>` instead of `ZmqMessage`.
+- `RuntimeError::ZmqError` holds this crate's `ZmqError`. Its variants are
+  `ConnectTimeout`, `NotConnected`, `PeerIdentity` and `Transport`.
+- Sockets come from the `create_*_connection` functions only.
+- A kernel should `close().await` its control connection after the
+  `shutdown_reply` and before it exits. Otherwise the reply may be lost.
+- Connecting waits up to 30 seconds for a kernel that accepts connections but
+  does not complete the handshake, such as one behind an SSH tunnel. Drop your
+  own retry loop, or put a timeout around the call.
+- Applications that called `async_dispatcher::set_dispatcher` only for this crate
+  can remove it.
+- Rust 1.92 is required.
+
 # ZeroMQ 0.7 and WebSocket 0.35 migration
 
 The next candidate releases are `jupyter-zmq-client` 3.0.0,

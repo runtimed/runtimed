@@ -4,6 +4,11 @@ All notable changes to `runtimelib` will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking
+
+- Re-export the new socket types of `jupyter-zmq-client`, which no longer uses
+  `zeromq`. Require Rust 1.92.
+
 ## [5.0.0] - 2026-10-28
 
 - Re-export jupyter-zmq-client 3 and its ZeroMQ 0.7 public types. Prefer depending directly on jupyter-zmq-client; the existing runtime and crypto feature forwarding is unchanged.

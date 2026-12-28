@@ -40,7 +40,7 @@ pub enum RuntimeError {
     #[error("{0}")]
     SerdeError(#[from] serde_json::Error),
     #[error("{0}")]
-    ZmqError(#[from] zeromq::ZmqError),
+    ZmqError(#[from] ZmqError),
     #[error("{0}")]
     ZmqMessageError(String),
     #[error(
@@ -55,4 +55,21 @@ pub enum RuntimeError {
     KernelIdMissing { path: String },
     #[error("Kernel shutdown failed: {details}")]
     KernelShutdownFailed { details: String },
+}
+
+/// What went wrong on a ZeroMQ socket.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ZmqError {
+    /// The kernel did not bind its socket in time.
+    #[error("Connect timed out after {0:?}")]
+    ConnectTimeout(std::time::Duration),
+    /// The kernel, or the client that a message is for, is gone.
+    #[error("Not connected to the peer")]
+    NotConnected,
+    #[error("Invalid peer identity: must be less than 256 bytes in length")]
+    PeerIdentity,
+    /// An invalid endpoint, or a port that is in use, for example.
+    #[error(transparent)]
+    Transport(Box<dyn std::error::Error + Send + Sync>),
 }
