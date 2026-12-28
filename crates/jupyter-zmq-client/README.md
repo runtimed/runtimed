@@ -21,11 +21,14 @@ either `ring` or `aws-lc-rs`.
 Enabling both runtimes or both crypto backends is unsupported. In particular,
 `--all-features` is not a supported build. Cargo unifies features within a
 dependency graph, so all users of this crate must agree on the runtime and
-backend. ZeroMQ can emit its own compilation errors for incompatible runtime
-selections before this crate's diagnostics are reached.
+backend.
 
-Public socket types and `Connection<S>` use `zeromq` 0.7. If your application
-also depends directly on ZeroMQ, align that dependency to `0.7`.
+The runtime feature selects the listener type of `peek_ports_with_listeners` and
+the process type of kernelspec commands, and Tokio adds some helpers. The
+connections do not depend on it. They run on a background thread, on
+[`omq-tokio`](https://crates.io/crates/omq-tokio), and work on any executor.
+
+This crate needs Rust 1.92.
 
 ### Tokio Users
 

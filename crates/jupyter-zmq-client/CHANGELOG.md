@@ -4,6 +4,40 @@ All notable changes to `jupyter-zmq-client` will be documented in this file.
 
 ## [Unreleased]
 
+### Breaking
+
+- Use `omq-tokio` instead of `zeromq` for the sockets. The public API no longer
+  exposes the transport crate: the socket types, `SocketSend`, `SocketRecv`,
+  `PeerIdentity` and `ZmqError` now belong to this crate. See the
+  [migration guide](../../MIGRATION.md).
+- `RawMessage::from_multipart` and `parse_subscription_message` take the frames
+  of a message as `Bytes`.
+- `ClientHeartbeatConnection::socket` is private.
+- Remove the implicit `async-dispatcher` feature. `async-dispatcher-runtime` no
+  longer needs a dispatcher to be set.
+- Require Rust 1.92.
+
+### Added
+
+- `Connection::close` sends what is queued. Call it before the process exits.
+
+### Changed
+
+- Clients reconnect when a kernel restarts on the same ports. Sending still fails
+  while no kernel is connected.
+- Connecting retries a failed handshake for up to 30 seconds, as it already did
+  for a refused connection.
+- `KernelIoPubXPubConnection` no longer waits for a slow client. It drops messages
+  for a client that is 100,000 messages behind.
+
+### Fixed
+
+- `ClientIoPubConnection` queues up to 100,000 messages. Before, a kernel such as
+  ipykernel dropped output, or the final `idle` status, for a client that read
+  slowly.
+- `ClientHeartbeatConnection` can be used again after a timeout.
+- `KernelHeartbeatConnection` no longer fails when a client resets its connection.
+
 ## [3.0.1] - 2026-10-28
 
 - Reject multipart messages missing the signature frame or any of the four JSON frames before HMAC verification, returning an error instead of panicking (#332). This applies to signed and unsigned connections and preserves valid-message handling.

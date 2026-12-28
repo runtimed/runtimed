@@ -18,7 +18,10 @@ pub mod dirs;
 pub use dirs::*;
 
 mod error;
-pub use error::{Result, RuntimeError};
+pub use error::{Result, RuntimeError, ZmqError};
+
+pub mod socket;
+pub use socket::*;
 
 #[cfg(all(
     any(feature = "tokio-runtime", feature = "async-dispatcher-runtime"),

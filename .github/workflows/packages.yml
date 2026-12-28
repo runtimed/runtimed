@@ -48,7 +48,7 @@ jobs:
       - name: Install the Jupyter path-discovery test prerequisite
         run: python -m pip install jupyter-core
       - name: Test transport library with an explicit runtime and crypto backend
-        run: cargo test -p jupyter-zmq-client --lib --no-default-features --features "${{ matrix.runtime }},${{ matrix.crypto }}"
+        run: cargo test -p jupyter-zmq-client --lib --test connections --no-default-features --features "${{ matrix.runtime }},${{ matrix.crypto }}"
       - name: Check shim with the same explicit feature selection
         run: cargo check -p runtimelib --no-default-features --features "${{ matrix.runtime }},${{ matrix.crypto }}"
 
@@ -57,7 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dsherret/rust-toolchain-file@v1
-      - name: Reject missing and conflicting crypto backends
+      - name: Reject missing and conflicting features
         shell: bash
         run: |
           expect_diagnostic() {
@@ -71,14 +71,5 @@ jobs:
           }
           expect_diagnostic tokio-runtime 'select a crypto backend'
           expect_diagnostic tokio-runtime,ring,aws-lc-rs 'select only one crypto backend'
-      - name: Reject incompatible runtime selections
-        shell: bash
-        run: |
-          # ZeroMQ currently rejects these before our own diagnostics are reached.
-          for features in ring tokio-runtime,async-dispatcher-runtime,ring; do
-            if cargo check -p jupyter-zmq-client --no-default-features --features "$features" > feature-check.log 2>&1; then
-              echo "Unexpected success for $features"
-              exit 1
-            fi
-            cat feature-check.log
-          done
+          expect_diagnostic ring 'select a runtime'
+          expect_diagnostic tokio-runtime,async-dispatcher-runtime,ring 'select only one runtime'

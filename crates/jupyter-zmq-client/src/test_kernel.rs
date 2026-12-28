@@ -428,6 +428,7 @@ impl TestKernel {
                         }
                         .as_child_of(&message);
                         let _ = control_connection.send(reply).await;
+                        let _ = control_connection.close().await;
                         let _ = shutdown_tx.send(());
                         return;
                     }
